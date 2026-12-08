@@ -73,18 +73,21 @@ def tier_bar(counts: dict, title: str):
 
 
 # ---- sidebar: which run to show -------------------------------------------------------------------------- #
+from dashboard.run_panel import run_panel  # noqa: E402
+
+st.session_state.setdefault("view_out", "out_full")
 with st.sidebar:
     st.header("LogPulse")
-    out = st.text_input("Pipeline output folder", value="out_full")
-    st.caption("Results are read from the files the pipeline wrote in this folder.")
-    st.divider()
-    st.caption("To regenerate: `python run_pipeline.py --log BGL.log --out out_full`")
+    out = st.text_input("Pipeline output folder", key="view_out")
+    st.caption("Results are read from the files the pipeline wrote in this folder. The **Run pipeline** tab runs "
+               "the full log and can switch this folder to the new run.")
 
 needed = ["parse_summary.json", "anomaly/anomaly_summary.json", "correlation/correlation_summary.json",
           "prediction/prediction_metrics.json"]
 missing = [n for n in needed if not D.has(out, n)]
 if missing:
-    st.error(f"`{out}` is missing {', '.join(missing)}. Run the pipeline on the full log first.")
+    st.error(f"`{out}` is missing {', '.join(missing)}. Run the pipeline below, or pick another folder.")
+    run_panel("view_out")
     st.stop()
 
 ps = D.jload(out, "parse_summary.json")
@@ -103,7 +106,87 @@ st.caption(f"Blue Gene/L (BGL) supercomputer logs · output folder `{out}` · "
            f"{ps['time_range'][0][:10]} to {ps['time_range'][1][:10]}")
 
 tabs = st.tabs(["Overview", "1 · Data load & parser", "2 · Anomaly + W1", "3 · Correlation", "4 · Prediction",
-                "Scenarios & limits"])
+                "5 · Advisor", "Scenarios & limits", "▶ Run pipeline"])
+
+with tabs[7]:
+    run_panel("view_out")
+
+
+# ---- advisor panel (on demand: one fresh LLM call per click, nothing precomputed or cached) ------------------- #
+@st.cache_resource(show_spinner=False)
+def advisor_for(out_dir: str):
+    from logpulse.advisor.agent import AdvisorAgent
+    return AdvisorAgent(out_dir)
+
+
+def advisor_panel(incident_id: str, key: str) -> None:
+    from logpulse import llm
+    adv = advisor_for(out)
+    packet = adv.packet(incident_id)
+    advice = st.session_state.setdefault("advice", {})
+    chat = st.session_state.setdefault("advisor_chat", {})
+    caps = adv.cfg["llm"].get("caps", {})
+    left = caps.get("advisor_recommend", 0) - llm.used("advisor_recommend")
+    st.markdown(f"#### Advisor agent · {incident_id}")
+    st.caption("Sends this incident as JSON to the Cerebras LLM **only when you click**, asks for actionable "
+               "recommendations, and checks every cited log line against the incident. Recommend-only: nothing is "
+               f"executed. Calls left this server run: {max(left, 0)}.")
+    with st.expander("Incident JSON sent to the advisor"):
+        st.json(packet, expanded=False)
+    label = "Regenerate recommendations" if incident_id in advice else "Get actionable recommendations"
+    if st.button(label, key=f"{key}-rec", type="primary"):
+        with st.spinner("Asking the advisor (Cerebras) ..."):
+            advice[incident_id] = adv.recommend(packet)
+        st.rerun()
+    r = advice.get(incident_id)
+    if r:
+        lines = {e["line_id"]: e for e in packet["evidence_lines"]}
+        lines.setdefault(packet["root_cause"]["line_id"], {"line_id": packet["root_cause"]["line_id"],
+                                                          "time": packet["root_cause"]["time"],
+                                                          "node": packet["root_cause"]["node"],
+                                                          "message": packet["root_cause"]["message"]})
+        for t in packet["timeline_first_message_types"]:
+            lines.setdefault(t["first_line_id"], {"line_id": t["first_line_id"], "time": t["time"], "node": t["node"],
+                                                  "message": t["template"]})
+        src = {"llm": "LLM (Cerebras, fresh call)", "rules": "rule-based fallback"}[r["source"]]
+        st.markdown(f"**Source:** {src} · generated {r['generated_at']} in {r['seconds']} s · "
+                    f"overall confidence **{r['overall_confidence']}**")
+        if r["source"] == "rules":
+            st.warning(f"LLM not used ({r.get('llm_unavailable')}); showing the rule-based plan.")
+        st.markdown(f"**Summary:** {r.get('summary') or ''}")
+        rc = r.get("root_cause") or {}
+        st.markdown(f"**Root cause:** {rc.get('statement') or ''} "
+                    f"(lines {', '.join(map(str, rc.get('evidence_line_ids') or [])) or '–'})")
+        st.dataframe(pd.DataFrame([{
+            "step": a["step"], "type": a["action_type"], "action": a["action"], "target": a.get("target"),
+            "why": a.get("why"), "evidence lines": ", ".join(map(str, a["evidence_line_ids"])),
+            "impact": a.get("impact"), "expected recovery": a.get("expected_recovery"),
+            "confidence": a["confidence"]} for a in r["actions"]]), hide_index=True, width="stretch")
+        c1, c2 = st.columns(2)
+        c1.markdown(f"**If nothing is done:** {r.get('impact') or '–'}  \n"
+                    f"**Expected recovery:** {r.get('expected_recovery') or '–'}  \n"
+                    f"**Confidence reason:** {r.get('confidence_reason') or '–'}")
+        if r.get("watch_next"):
+            c2.markdown("**Watch next:**  \n" + "\n".join(f"- {w}" for w in r["watch_next"]))
+        if r.get("dropped_citations"):
+            st.warning(f"Removed citations not in this incident: {r['dropped_citations']}")
+        cited = sorted({i for a in r["actions"] for i in a["evidence_line_ids"]} | set(rc.get("evidence_line_ids") or []))
+        if cited:
+            st.markdown("**Cited log lines**")
+            st.dataframe(pd.DataFrame([lines[i] for i in cited if i in lines]), hide_index=True, width="stretch")
+
+    st.markdown("**Ask about this incident**")
+    turns = chat.setdefault(incident_id, [])
+    for t in turns:
+        st.chat_message("user").write(t["q"])
+        st.chat_message("assistant").write(t["a"] + (f"  \n_lines: {', '.join(map(str, t['ids']))}_" if t["ids"] else ""))
+    with st.form(f"{key}-ask", clear_on_submit=True):
+        q = st.text_input("Question", placeholder="e.g. Why is this High? What should I check first on R03?")
+        if st.form_submit_button("Ask the advisor") and q.strip():
+            with st.spinner("Asking the advisor ..."):
+                ans = adv.ask(packet, q.strip(), [{"question": t["q"], "answer": t["a"]} for t in turns])
+            turns.append({"q": q.strip(), "a": ans["answer"], "ids": ans.get("evidence_line_ids", [])})
+            st.rerun()
 
 # =========================================================================================================== #
 # Overview
@@ -122,8 +205,9 @@ digraph G {
   r [label="4. Prediction agent\\nfirst-5-min features → GBM\\nHigh / Medium / Low + evidence"];
   llm [label="LLM operator notes\\n(top 5 High, cached)", fillcolor="#ffffff", style="rounded,dashed"];
   g [label="System risk gauge\\n(hourly, context only)", fillcolor="#ffffff", style="rounded,dashed"];
+  adv [label="5. Advisor agent\\nincident JSON → Cerebras (on demand)\\nactions · confidence · impact · recovery"];
   log -> p; p -> a [label="bgl_structured.parquet"]; a -> c [label="windows + parsed logs\\nsplits.json"];
-  c -> r [label="incidents.json\\nincident_lines.parquet"]; r -> llm; r -> g;
+  c -> r [label="incidents.json\\nincident_lines.parquet"]; r -> llm; r -> g; c -> adv [label="incident"]; r -> adv [label="rating + evidence"];
 }""", width="stretch")
 
     st.subheader("Headline results (full timeline unless stated)")
@@ -429,6 +513,8 @@ with tabs[4]:
             b.caption("No operator note: notes are written only for the top 5 High incidents of the test period.")
         st.markdown("**Evidence (first 5 minutes only)**")
         st.dataframe(pd.DataFrame(rec["evidence"]), hide_index=True, width="stretch")
+        st.divider()
+        advisor_panel(pick, key="pred")
 
     st.subheader("System risk gauge: will a new incident start in the next 60 minutes?")
     sr = D.jload(out, "prediction/system_risk.json")
@@ -456,6 +542,24 @@ with tabs[4]:
 # Scenarios & limits
 # =========================================================================================================== #
 with tabs[5]:
+    st.subheader("Advisor agent: what should I do about this incident?")
+    st.caption("Pick any incident. Its correlation and prediction results are sent as JSON to the Cerebras LLM, "
+               "only when you click, which returns next best actions (restart a service, isolate a node card, "
+               "clear or resubmit jobs, inspect hardware ...) with confidence, impact and expected recovery time, "
+               "each citing real log lines. Follow-up questions stay about the same incident.")
+    _, adv_df = D.forecast(out)
+    f1, f2 = st.columns(2)
+    a_tier = f1.multiselect("Tier", TIER_ORDER, default=["High"], key="adv-tier")
+    a_split = f2.multiselect("Split", ["train", "val", "test"], default=["test"], key="adv-split")
+    av = adv_df[adv_df["tier"].isin(a_tier or TIER_ORDER) & adv_df["split"].isin(a_split or ["train", "val", "test"])]
+    av = av.sort_values("risk_score", ascending=False)
+    labels = {r.incident_id: f"{r.incident_id} · {r.tier} {r.risk_score:.2f} · {r.pattern} · {r.scope} · {r.start[:16]}"
+              for r in av.itertuples()}
+    a_pick = st.selectbox("Incident", list(labels), format_func=labels.get, key="adv-pick")
+    if a_pick:
+        advisor_panel(a_pick, key="adv")
+
+with tabs[6]:
     st.subheader("Each prediction scenario, and the metric that matters")
     srv = D.jload(out, "prediction/system_risk.json").get("evaluation", {})
     fc = test.get("foresight_check", {})

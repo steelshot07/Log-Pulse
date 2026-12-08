@@ -17,3 +17,7 @@ BGL.zip
 # secrets and LLM cache
 .env
 .cache/
+
+# synthetic test data and saved models
+data/synthetic/
+models/

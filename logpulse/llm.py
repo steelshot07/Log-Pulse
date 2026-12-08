@@ -50,8 +50,16 @@ def available(cfg: dict | None = None) -> bool:
     return prov == "cerebras" and bool(os.environ.get("CEREBRAS_API_KEY"))
 
 
+LAST_ERROR: dict[str, str | None] = {}   # purpose -> why the last call returned None (no_key, capped, failed)
+
+
+def used(purpose: str) -> int:
+    return _USED.get(purpose, 0)
+
+
 def ask(prompt: str, system: str = "", purpose: str = "default", max_tokens: int | None = None,
-        cfg: dict | None = None) -> str | None:
+        cfg: dict | None = None, use_cache: bool = True) -> str | None:
+    """use_cache=False: always a fresh call (on-demand features such as the advisor); nothing is written to disk."""
     cfg = cfg or load_config()
     llm = cfg["llm"]
     prompt = prompt[: llm.get("max_prompt_chars", 12000)]
@@ -59,14 +67,17 @@ def ask(prompt: str, system: str = "", purpose: str = "default", max_tokens: int
     key = hashlib.sha256(f"{model}|{system}|{prompt}".encode()).hexdigest()
     cache = ROOT / llm.get("cache_dir", ".cache/llm")
     f = cache / f"{key}.json"
-    if f.exists():
+    LAST_ERROR[purpose] = None
+    if use_cache and f.exists():
         CALLS["cached"] += 1
         return json.loads(f.read_text(encoding="utf-8"))["response"]
     if not available(cfg):
+        LAST_ERROR[purpose] = "no_key"
         return None
     cap = llm.get("caps", {}).get(purpose, 3)
     if _USED.get(purpose, 0) >= cap:
         CALLS["capped"] += 1
+        LAST_ERROR[purpose] = "capped"
         return None
     _USED[purpose] = _USED.get(purpose, 0) + 1
     body = {"model": model, "temperature": 0, "max_tokens": max_tokens or llm.get("max_tokens", 4000),
@@ -79,11 +90,13 @@ def ask(prompt: str, system: str = "", purpose: str = "default", max_tokens: int
             text = json.loads(r.read())["choices"][0]["message"]["content"]
     except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as e:
         CALLS["failed"] += 1
+        LAST_ERROR[purpose] = f"failed ({type(e).__name__})"
         print(f"[llm] {purpose}: call failed ({type(e).__name__})", flush=True)
         return None
     CALLS["new"] += 1
-    cache.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"purpose": purpose, "model": model, "prompt": prompt, "response": text}), encoding="utf-8")
+    if use_cache:
+        cache.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"purpose": purpose, "model": model, "prompt": prompt, "response": text}), encoding="utf-8")
     return text
 
 

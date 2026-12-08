@@ -57,3 +57,10 @@ llm:
     recommendation_plans: 5
     advisor: 6
     prediction_notes: 5
+    advisor_recommend: 25      # on-demand incident recommendations, per dashboard server run (never cached)
+    advisor_followup: 25       # on-demand follow-up questions about one incident, per server run
+
+advisor:
+  max_actions: 6
+  timeline_entries: 8          # first message types of the incident sent to the LLM
+  max_tokens: 3000

@@ -5,7 +5,8 @@ Multi-agent log analysis for the Bosch LogPulse challenge, built on the
 
 Four agents run in order: **parser → anomaly → correlation → prediction**. Each one is a
 [LangGraph](https://github.com/langchain-ai/langgraph) node that reads and writes one shared state
-(`logpulse/state.py`), and `logpulse/pipeline.py` connects them.
+(`logpulse/state.py`), and `logpulse/pipeline.py` connects them. A fifth, the **advisor agent**, turns one incident into
+actionable, evidence-cited recommendations on demand, from the dashboard.
 
 ```mermaid
 flowchart LR
@@ -37,18 +38,61 @@ flowchart LR
     end
 
     R --> OUT[("risk_forecast.json<br/>system_risk.json")]
+    OUT -.->|"one incident as JSON,<br/>on click"| ADV["5. Advisor agent<br/>Cerebras LLM → next best actions<br/>+ confidence, impact, recovery"]
 ```
 
-## Quick start
+## How to run
 
-```bash
+All commands run from the repo folder (`new_repo/`). The full log goes in `data/BGL.log`
+(download https://zenodo.org/records/8196385/files/BGL.zip?download=1 and unzip it there).
+
+### 1. Set up (once)
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate            # bash: source .venv/bin/activate
 pip install -r requirements.txt
+```
 
-# bundled 2,000-line sample: a quick smoke test of all four agents
+### 2. Every new terminal
+
+```powershell
+cd <path>\new_repo                 # the folder with run_pipeline.py and dashboard/
+.venv\Scripts\activate             # skip if the prompt already shows (.venv)
+$env:PYTHONIOENCODING="utf-8"; $env:PYTHONPATH="."
+```
+
+In bash: `export PYTHONIOENCODING=utf-8 PYTHONPATH=.`
+
+### 3. Run the full pipeline
+
+```powershell
+python run_pipeline.py --log data/BGL.log --out out_full
+```
+
+- **What it does:** parser → anomaly + W1 → correlation → prediction on all 4.7M lines, in about 4–5 minutes.
+- **What it prints:** a short report for each agent.
+- **Where it writes:** everything goes under `out_full/`, which the dashboard reads by default.
+- **To keep the current results,** write to another folder, e.g. `--out out_run`, and pick that folder in the
+  dashboard's sidebar.
+
+### 4. Run the dashboard
+
+```powershell
+python -m streamlit run dashboard/app.py --server.port 8502
+```
+
+Open http://localhost:8502 and stop it with Ctrl+C. Any free port works; 8501 is Streamlit's default.
+
+**Running the pipeline from the dashboard:** the **▶ Run pipeline** tab does the same full run in the background,
+writing to `out_run` (it never overwrites `out_full`). It shows each stage's results as soon as that stage finishes.
+**View this run in all tabs** then switches the dashboard to the new results.
+
+### Other commands
+
+```powershell
+# quick smoke test on the bundled 2,000-line sample (too small for meaningful prediction numbers)
 python run_pipeline.py --log data/BGL_2k.log --out out_2k
-
-# full dataset: download https://zenodo.org/records/8196385/files/BGL.zip?download=1 and unzip
-python run_pipeline.py --log BGL.log --out out_full
 
 # browse incidents (summary, one incident in full, CSV export)
 python -m logpulse.correlation.show --out out_full
@@ -58,12 +102,19 @@ python -m logpulse.correlation.show --out out_full --csv incidents.csv
 # evaluate the anomaly agent's windows
 python evaluation/evaluate_windows.py --windows out_full/anomaly/anomaly_windows.parquet
 
-# dashboard: the whole pipeline and every agent's results, one tab per agent
-streamlit run dashboard/app.py
-
 # tests (the LLM is switched off in tests)
 python -m pytest -q
 ```
+
+### LLM (optional)
+
+Put `LLM_PROVIDER=cerebras` and `CEREBRAS_API_KEY=...` in the environment or in a `.env` file in the repo root.
+`.env` is git-ignored; never commit it. Without a key everything still runs:
+
+- the prediction notes fall back to templates;
+- the advisor falls back to a rule-based plan.
+
+To make a pipeline run use no LLM at all, set `$env:LLM_PROVIDER="none"` first.
 
 **The dashboard** (`dashboard/app.py`) reads the files the pipeline wrote (`out_full/` by default; change it in the
 sidebar). It has one tab per stage:
@@ -75,9 +126,11 @@ sidebar). It has one tab per stage:
 | 2 · Anomaly + W1 | windows per day against labelled-alert windows, detection metrics, top evidence, rack anomaly events |
 | 3 · Correlation | scopes, link types, a live evaluation against labels, an incident explorer with root cause and timeline |
 | 4 · Prediction | metrics by split, tiers, drivers, model comparison, a rating explorer with evidence and LLM notes, the system risk gauge |
+| 5 · Advisor | pick an incident; its JSON goes to the advisor on click; next best actions with cited log lines, confidence, impact, recovery; follow-up questions about that incident |
 | Scenarios & limits | each prediction scenario with the metric that matters, a live foresight check, why forecasting is weak, what the LLM does |
+| ▶ Run pipeline | runs the full log in the background and shows each stage's output as it completes |
 
-**Options:**
+**Pipeline options:**
 
 - `--window 5m`: the anomaly window size.
 - `--mode auto|train|infer`: the Drain3 mode.
@@ -85,13 +138,6 @@ sidebar). It has one tab per stage:
 - `--csv`: also write a CSV copy of the parsed log.
 
 All other settings are in `config/logpulse.yaml`.
-
-**The 2k sample is only a smoke test.** It has too few incidents for the prediction numbers to mean anything. Use the
-full log for results.
-
-**Optional LLM notes.** The prediction agent can ask an LLM for short operator notes. To turn this on, put
-`LLM_PROVIDER=cerebras` and `CEREBRAS_API_KEY=...` in the environment or in a `.env` file in the repo root. `.env` is
-git-ignored; never commit it. Without a key, the pipeline runs normally and writes template notes instead.
 
 ## How data moves through the pipeline
 
@@ -284,6 +330,42 @@ More detail:
 - [docs/PREDICTION_AGENT_REPORT.md](docs/PREDICTION_AGENT_REPORT.md): work summary and results by scenario.
 - [docs/DAY2_PLAN.md](docs/DAY2_PLAN.md): full technical plan.
 
+## 5. Advisor agent (`logpulse/advisor`)
+
+The advisor answers *"what should I do about this incident?"* for one incident at a time, only when asked. It's built
+into the dashboard: in the rating explorer of the Prediction tab, and in the Advisor tab.
+
+1. **Incident packet.** It builds one JSON object for the selected incident:
+   - from correlation: scope, racks, root-cause line, first message types;
+   - from prediction: tier, score, drivers, risk patterns, evidence lines;
+   - the list of line IDs it may cite.
+
+   No labels are included.
+2. **One fresh LLM call per click.** The packet goes to Cerebras (gpt-oss-120b, temperature 0) with a prompt for
+   next best actions. Nothing is precomputed or cached. A per-server-run cap in `config/logpulse.yaml` protects the
+   budget.
+3. **Structured answer.** For each step:
+   - action type: restart a service, isolate a node card, clear or resubmit jobs, inspect hardware, check the file
+     system or network, monitor, or escalate;
+   - target, why, cited log lines, impact, expected recovery time and confidence.
+
+   Plus an overall confidence with its reason, the impact if nothing is done, and what to watch next.
+4. **Checked in code:**
+   - citations that are not in the incident are removed and reported;
+   - unknown action types and confidence values are corrected.
+5. **Follow-up questions** ("Why is this High?", "What should I check first?") are answered about the same
+   incident, with cited lines.
+6. **Recommend-only.** No code path executes an action; a test enforces this. Without a key, or once the cap is
+   reached, it returns a rule-based plan, clearly marked.
+
+```python
+from logpulse.advisor.agent import AdvisorAgent
+adv = AdvisorAgent("out_full")
+packet = adv.packet("INC-00845")
+plan = adv.recommend(packet)                        # actions, confidence, impact, recovery, cited line_ids
+answer = adv.ask(packet, "Why is this incident High?")
+```
+
 ## Project layout
 
 ```
@@ -297,8 +379,11 @@ logpulse/
   anomaly/                       adapter, AnomalyAgent, W1 foundation (splits, flags, rack/midplane anomalies)
   correlation/                   CorrelationAgent, node, show.py viewer
   prediction/                    features, PredictionAgent, patterns, system risk gauge, node
+  advisor/agent.py               AdvisorAgent: incident packet, on-demand recommendations, follow-up questions
+dashboard/app.py                 Streamlit dashboard (one tab per agent, advisor, run pipeline)
+dashboard/data.py, run_panel.py  cached loaders and live evaluations; background pipeline runner
 evaluation/evaluate_windows.py   anomaly detection vs prediction evaluation
-tests/                           pipeline, foundation, correlation and prediction tests
+tests/                           pipeline, foundation, correlation, prediction and advisor tests
 docs/                            plan, prediction explainer and report
 data/                            BGL_2k.log + Loghub ground-truth templates
 run_pipeline.py                  command-line entry point
