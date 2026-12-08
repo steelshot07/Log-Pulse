@@ -6,6 +6,7 @@ so it works both in a plain Python loop and as a LangGraph node.
 
     Parser   -> parsed_path, templates_path, drain_state_path, parse_summary, parse_warnings
     Anomaly  -> anomaly_input_path, windows_parquet_path, anomaly_summary_path, anomalies, anomaly_result
+    Correlation -> incidents, incidents_path, evidence_graph_path, correlation_summary
 """
 
 from __future__ import annotations
@@ -33,3 +34,9 @@ class LogPulseState(TypedDict, total=False):
     anomaly_summary_path: str     # full AnomalyResult as JSON
     anomalies: list[dict[str, Any]]      # top flagged windows with evidence
     anomaly_result: dict[str, Any]       # counts, validation metrics, early-warning signals
+
+    # ---- correlation agent ----
+    incidents: list[dict[str, Any]]      # top incidents (by peak anomaly score) with root cause + timeline
+    incidents_path: str                  # all incidents (incidents.json)
+    evidence_graph_path: str             # clues and the links between them
+    correlation_summary: dict[str, Any]  # counts, scopes, top root causes
