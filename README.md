@@ -58,9 +58,24 @@ python -m logpulse.correlation.show --out out_full --csv incidents.csv
 # evaluate the anomaly agent's windows
 python evaluation/evaluate_windows.py --windows out_full/anomaly/anomaly_windows.parquet
 
+# dashboard: the whole pipeline and every agent's results, one tab per agent
+streamlit run dashboard/app.py
+
 # tests (the LLM is switched off in tests)
 python -m pytest -q
 ```
+
+**The dashboard** (`dashboard/app.py`) reads the files the pipeline wrote (`out_full/` by default; change it in the
+sidebar). It has one tab per stage:
+
+| Tab | Shows |
+|---|---|
+| Overview | pipeline diagram, headline results, time splits |
+| 1 · Data load & parser | raw lines, a parsed sample, levels, components, top templates, label facts |
+| 2 · Anomaly + W1 | windows per day against labelled-alert windows, detection metrics, top evidence, rack anomaly events |
+| 3 · Correlation | scopes, link types, a live evaluation against labels, an incident explorer with root cause and timeline |
+| 4 · Prediction | metrics by split, tiers, drivers, model comparison, a rating explorer with evidence and LLM notes, the system risk gauge |
+| Scenarios & limits | each prediction scenario with the metric that matters, a live foresight check, why forecasting is weak, what the LLM does |
 
 **Options:**
 
@@ -149,8 +164,8 @@ The parser turns raw log lines into a typed table.
 | Full BGL log | |
 |---|---|
 | Windows | 14,351 |
-| Flagged windows | 1,604 `anomaly` + 284 `early_warning` |
-| Benign volume spikes filtered out | 1,820 |
+| Flagged windows | 1,603 `anomaly` + 284 `early_warning` |
+| Benign volume spikes filtered out | 1,813 |
 | Windows with labelled alerts that were flagged | **94.4%** (52.7% precision) |
 | Rack / midplane anomaly events | 20,003 |
 | Time | about 8 s |
