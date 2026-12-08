@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# outputs
+out*/
+logpulse_out/
+artifacts/
+*.parquet
+
+# full dataset (download from Zenodo)
+BGL.log
+BGL.zip

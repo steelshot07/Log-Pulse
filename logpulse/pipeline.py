@@ -1,0 +1,26 @@
+"""
+pipeline.py - LogPulse LangGraph pipeline: parser agent -> anomaly agent.
+
+    from logpulse.pipeline import build_pipeline
+    result = build_pipeline().invoke({"log_path": "data/BGL_2k.log", "output_dir": "out"})
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from langgraph.graph import END, START, StateGraph
+
+from logpulse.anomaly.node import anomaly_node
+from logpulse.parser.parser_agent import parser_node
+from logpulse.state import LogPulseState
+
+
+def build_pipeline(parser_fn=parser_node, anomaly_fn=anomaly_node) -> Any:
+    graph = StateGraph(LogPulseState)
+    graph.add_node("parser", parser_fn)
+    graph.add_node("anomaly", anomaly_fn)
+    graph.add_edge(START, "parser")
+    graph.add_edge("parser", "anomaly")
+    graph.add_edge("anomaly", END)
+    return graph.compile()
