@@ -18,6 +18,9 @@ class AnomalyRequest(BaseModel):
     warning_z_threshold: float = 2.5
     min_error_events: int = 3
     top_k_evidence: int = 25
+    # Global baseline statistics (median, MAD, template rarity) use only windows before this time
+    # (the end of the train split), so scoring never looks at the future. None = all windows (old behaviour).
+    baseline_until: str | None = None
 
 
 class AnomalyEvidence(BaseModel):

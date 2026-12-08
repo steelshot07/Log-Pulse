@@ -6,7 +6,7 @@ import json
 import math
 import time
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,14 +35,20 @@ def _parse_window_delta(window_size: str) -> timedelta:
     return timedelta(minutes=5)
 
 
-def _robust_z_scores(values: np.ndarray, rolling_windows: int, floor: float) -> np.ndarray:
-    """Compute robust Z-scores using rolling median baseline and MAD-with-floor scale."""
+def _robust_z_scores(values: np.ndarray, rolling_windows: int, floor: float,
+                     ref_mask: np.ndarray | None = None) -> np.ndarray:
+    """Compute robust Z-scores using rolling median baseline and MAD-with-floor scale.
+
+    The global median and MAD come only from the reference windows (`ref_mask`, the train split),
+    so a window's score never depends on later data.
+    """
     n = len(values)
     if n == 0:
         return values.astype(float)
 
-    global_med = float(np.median(values))
-    mad = float(np.median(np.abs(values - global_med)))
+    ref = values[ref_mask] if ref_mask is not None and ref_mask.any() else values
+    global_med = float(np.median(ref))
+    mad = float(np.median(np.abs(ref - global_med)))
     robust_sigma = max(1.4826 * mad, floor)
 
     # Rolling trailing median (excludes current point via shift-1 when possible)
@@ -120,15 +126,25 @@ class AnomalyAgent:
             .collect()
         )
 
+        # Reference (train) windows for global statistics: only the past, never the future.
+        if request.baseline_until:
+            cutoff = datetime.fromisoformat(request.baseline_until)
+            ref_mask = (win_df["window_start"] < cutoff).to_numpy()
+        else:
+            cutoff, ref_mask = None, np.ones(n_windows, dtype=bool)
+        n_ref = int(ref_mask.sum()) or n_windows
+
         if tpl_win_df.height > 0:
-            doc_freq_df = tpl_win_df.group_by("event_id").agg(
+            ref_tpl = tpl_win_df if cutoff is None else tpl_win_df.filter(pl.col("window_start") < cutoff)
+            doc_freq_df = ref_tpl.group_by("event_id").agg(
                 pl.len().alias("doc_freq")
             )
             rarity_df = (
                 tpl_win_df.join(doc_freq_df, on="event_id", how="left")
+                .with_columns(pl.col("doc_freq").fill_null(0))   # unseen in train -> maximum rarity
                 .with_columns(
                     (
-                        ((n_windows + 1.0) / (pl.col("doc_freq") + 1.0)).log()
+                        ((n_ref + 1.0) / (pl.col("doc_freq") + 1.0)).log()
                         * (pl.col("max_sev").cast(pl.Float64) / 20.0)
                         * (pl.col("n_occ").cast(pl.Float64) + 1.0).log()
                     ).alias("tpl_rarity_score")
@@ -153,10 +169,10 @@ class AnomalyAgent:
         rate_arr = win_df["error_rate"].to_numpy().astype(float)
         rarity_arr = win_df["rarity_critical_score"].to_numpy().astype(float)
 
-        volume_z = _robust_z_scores(total_arr, request.rolling_windows, floor=10.0)
-        error_z = _robust_z_scores(error_arr, request.rolling_windows, floor=2.0)
-        rate_z = _robust_z_scores(rate_arr, request.rolling_windows, floor=0.05)
-        rarity_z = _robust_z_scores(rarity_arr, request.rolling_windows, floor=2.0)
+        volume_z = _robust_z_scores(total_arr, request.rolling_windows, floor=10.0, ref_mask=ref_mask)
+        error_z = _robust_z_scores(error_arr, request.rolling_windows, floor=2.0, ref_mask=ref_mask)
+        rate_z = _robust_z_scores(rate_arr, request.rolling_windows, floor=0.05, ref_mask=ref_mask)
+        rarity_z = _robust_z_scores(rarity_arr, request.rolling_windows, floor=2.0, ref_mask=ref_mask)
 
         anomaly_score = (
             0.45 * np.maximum(0.0, error_z)
@@ -276,11 +292,8 @@ class AnomalyAgent:
         if not warn_rows:
             return 0, []
 
-        target_rows = [
-            r
-            for r in rows
-            if r["classification"] == "anomaly" or int(r.get("ground_truth_alerts") or 0) > 0
-        ]
+        # Escalation targets come from the detector itself; labels are never read here.
+        target_rows = [r for r in rows if r["classification"] == "anomaly"]
         max_delta = timedelta(minutes=lookahead_minutes)
 
         linked: list[tuple[dict[str, Any], dict[str, Any] | None, int | None]] = []

@@ -1,5 +1,5 @@
 """
-run_pipeline.py - run LogPulse end to end: raw BGL log -> parser agent -> anomaly agent.
+run_pipeline.py - run LogPulse end to end: raw BGL log -> parser -> anomaly -> correlation -> prediction.
 
     python run_pipeline.py --log data/BGL_2k.log --out out_2k
     python run_pipeline.py --log BGL.log --out out_full
@@ -16,7 +16,7 @@ from logpulse.pipeline import build_pipeline
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="LogPulse: parser agent -> anomaly agent")
+    ap = argparse.ArgumentParser(description="LogPulse: parser -> anomaly -> correlation -> prediction")
     ap.add_argument("--log", default="data/BGL_2k.log", help="raw BGL log file")
     ap.add_argument("--out", default="out", help="output directory")
     ap.add_argument("--window", default="5m", help="anomaly window size, e.g. 5m, 10m, 1h")
@@ -60,6 +60,32 @@ def main() -> None:
     for a in result["anomalies"][:5]:
         print(f"  - [{a['classification']}] {a['window_start']} score={a['anomaly_score']:.2f} "
               f"errors={a['error_events']} racks={a['top_racks'][:3]}")
+    print(f"W1 foundation: {result.get('n_anomaly_events', 0):,} rack/midplane anomaly events; "
+          f"splits in {result.get('splits_path')}")
+
+    cs = result["correlation_result"]
+    print("\n=== 3. CORRELATION AGENT ===")
+    print(f"Incidents    : {cs['incidents']:,} from {cs['error_lines_in_flagged_windows']:,} error lines "
+          f"({cs['clues']:,} clues, {cs['links']:,} links)")
+    print(f"Scope        : {cs['incidents_by_scope']}")
+    print(f"Outputs      : {result['incidents_path']}\n               {result['evidence_graph_path']}")
+    for inc in result["incidents"][:3]:
+        print(f"  - {inc['incident_id']} {inc['start_time'][:16]}: {inc['explanation']}")
+
+    pr = result["prediction_result"]
+    test, high = pr.get("test") or {}, ((pr.get("test") or {}).get("tiers") or {}).get("High", {})
+    print("\n=== 4. PREDICTION AGENT ===")
+    print(f"Model        : {pr['chosen_model']['family']} | tiers {pr['tier_counts']}")
+    if test:
+        print(f"Test         : AUC {test.get('auc')} | High precision {high.get('precision')}, "
+              f"recall {high.get('recall')}, {high.get('false_alarms_per_day')} false alarms/day")
+    latest = (result.get("system_risk") or {}).get("latest") or {}
+    if latest:
+        print(f"System risk  : {latest.get('level')} at {latest.get('time')} (context only)")
+    print(f"Outputs      : {result['risk_forecast_path']}\n               {result['prediction_metrics_path']}")
+    for r in result["risk_forecast"][:3]:
+        print(f"  - {r['incident_id']} High {r['risk_score']:.2f} [{r['risk_pattern']}]")
+    print(f"\nSee more: python -m logpulse.correlation.show --out {args.out}")
 
 
 if __name__ == "__main__":

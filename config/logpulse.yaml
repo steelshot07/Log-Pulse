@@ -1,0 +1,59 @@
+# LogPulse settings. Every threshold lives here, not in code (see docs/DAY2_PLAN.md section 3.3).
+window: 5m
+
+splits:
+  train: 0.60
+  val: 0.15
+  test: 0.25
+  holdout_share_of_test: 0.20
+  purge_minutes: 60
+
+onsets:
+  quiet_minutes: 60          # an onset is the first alert after this many quiet minutes on the entity
+
+entity:
+  min_errors: 3              # an entity needs at least this many ERROR+ lines in a flagged window
+  share_of_window: 0.2       # ... and this share of the window's errors
+  z_threshold: 2.5           # ... or its own trailing robust z at least this high
+  baseline_windows: 24       # trailing windows for the entity baseline
+  evidence_lines: 10
+
+correlation:                   # logpulse/correlation (clues -> links -> incidents -> root cause)
+  link_gap_minutes: 30         # max quiet time between two linked clues (15 split bursts: 1.46 incidents/burst on train; 30: 1.21)
+  cascade_minutes: 5           # KERNEL -> APP within this = kernel_then_app link
+  max_incident_hours: 6        # longer chains are cut into consecutive incidents
+  min_severity: 40             # ERROR and worse
+  rare_window_share: 0.05      # root cause = earliest event type seen in <= 5% of (train) windows
+  system_wide_midplanes: 10    # >= this many midplanes = scope system_wide
+  tie_seconds: 60              # racks first seen within this of the earliest are tied
+  storm_min_midplanes: 10      # link all clues of a window with >= this many midplanes (0 = off)
+
+prediction:                   # per-incident risk rating (logpulse/prediction, docs/PREDICTION_AGENT.md)
+  severe_quantile: 0.75       # severe = labelled_alerts >= this quantile of TRAIN incidents (target only)
+  cv_folds: 5                 # time-ordered cross-validation folds on train+val
+  tuning: full                # full | quick (hyper-parameter grid size)
+  high_precision_target: 0.70 # High = cut-off where >= 70% of past High ratings were really severe (few false alarms)
+  medium_precision_target: 0.40
+  min_high_support: 5         # a cut-off must flag at least this many past incidents
+  drivers: 3                  # "why" reasons per incident
+  llm_notes: 5                # operator notes for the top High incidents of the test period
+  evidence_lines: 5           # log lines (first 5 min) attached to each rating
+  patterns:                   # risk-pattern rules (logpulse/prediction/patterns.py)
+    min_lines: 3              # timeout / corrected / restart lines needed in the first 5 min
+    error_spike_fatal: 10     # FATAL lines in the first 5 min ...
+    error_spike_z: 3.0        # ... or error z-score
+  system_risk_horizon_minutes: 60   # gauge question: a new incident in the next hour?
+
+llm:
+  provider: cerebras
+  model: gpt-oss-120b
+  url: https://api.cerebras.ai/v1/chat/completions
+  timeout_s: 60
+  max_prompt_chars: 12000
+  max_tokens: 4000
+  cache_dir: .cache/llm
+  caps:                      # max NEW calls per run and purpose (cached replies are free)
+    correlation_titles: 3
+    recommendation_plans: 5
+    advisor: 6
+    prediction_notes: 5

@@ -1,0 +1,12 @@
+note: Team-authored component roles and dependencies for the demo. Not an official BGL document.
+absent_fields: Environment and version are not present in BGL logs.
+components:
+  - {name: KERNEL,    role: compute-node kernel,              depends_on: [MMCS]}
+  - {name: APP,       role: user job and ciod I/O daemon,     depends_on: [KERNEL]}
+  - {name: MMCS,      role: control system (boot, monitor),   depends_on: [BGLMASTER]}
+  - {name: BGLMASTER, role: control-system supervisor,        depends_on: []}
+  - {name: DISCOVERY, role: hardware discovery,               depends_on: [MMCS]}
+  - {name: HARDWARE,  role: hardware monitor,                 depends_on: []}
+  - {name: LINKCARD,  role: torus link cards,                 depends_on: [HARDWARE]}
+  - {name: CMCS,      role: control-system database,          depends_on: []}
+  - {name: SERV_NET,  role: service network,                  depends_on: []}

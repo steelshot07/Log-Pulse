@@ -13,3 +13,7 @@ artifacts/
 # full dataset (download from Zenodo)
 BGL.log
 BGL.zip
+
+# secrets and LLM cache
+.env
+.cache/
